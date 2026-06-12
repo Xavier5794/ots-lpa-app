@@ -1,0 +1,1264 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Aplikasi OTS & LPA</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<script src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+<script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+<script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+<script src="https://unpkg.com/lucide@0.468.0/dist/umd/lucide.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/signature_pad@4.1.7/dist/signature_pad.umd.min.js"></script>
+<style>
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap');
+body { font-family: 'Inter', sans-serif; background-color: #F8FAFC; color: #1a1c1e; }
+.sig-canvas { border: 1px dashed #cbd5e1; border-radius: 0.5rem; width: 100%; height: 80px; background-color: #ffffff; touch-action: none; }
+::-webkit-scrollbar { width: 4px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 4px; }
+</style>
+<script>
+tailwind.config = {
+theme: { extend: { colors: { primary: '#096A44', secondary: '#E8F5E9', neutral: '#1a1c1e' }, fontFamily: { sans: ['Inter', 'sans-serif'] } } }
+}
+</script>
+</head>
+<body>
+<div id="root"></div>
+
+<script type="text/babel">
+const { useState, useEffect, useRef, Fragment } = React;
+
+const safeStorage = {
+get: (key) => { try { return JSON.parse(localStorage.getItem(key)); } catch(e) { return null; } },
+set: (key, val) => { try { localStorage.setItem(key, JSON.stringify(val)); } catch(e) {} },
+remove: (key) => { try { localStorage.removeItem(key); } catch(e) {} }
+};
+
+const IDB = {
+saveDraft: async (draft) => {
+let drafts = safeStorage.get('ots_drafts') || [];
+drafts = drafts.filter(d => d.id !== draft.id);
+drafts.push(draft);
+safeStorage.set('ots_drafts', drafts);
+},
+getDrafts: async () => safeStorage.get('ots_drafts') || [],
+deleteDraft: async (id) => {
+let drafts = safeStorage.get('ots_drafts') || [];
+safeStorage.set('ots_drafts', drafts.filter(d => d.id !== id));
+},
+setAutoSave: async (formType, data) => {
+safeStorage.set(`autosave_${formType}`, { data, updated: Date.now() });
+},
+getAutoSave: async (formType) => {
+const item = safeStorage.get(`autosave_${formType}`);
+return item ? item.data : null;
+},
+clearAutoSave: async (formType) => {
+safeStorage.remove(`autosave_${formType}`);
+},
+saveGeneratedDoc: (id, formType, url, format) => {
+let docs = safeStorage.get('generated_docs') || [];
+docs = docs.filter(d => !(d.id === id && d.format === format)); 
+docs.push({ id, formType, url, format, date: new Date().toLocaleString('id-ID') });
+safeStorage.set('generated_docs', docs);
+},
+getGeneratedDocs: () => safeStorage.get('generated_docs') || [],
+};
+
+const Icon = ({ name, size = 18, className = "" }) => {
+const ref = React.useRef(null);
+React.useEffect(() => {
+if (!ref.current || !window.lucide) return;
+ref.current.innerHTML = "";
+const iconData = window.lucide.icons?.[name];
+if (!iconData) return;
+const svg = window.lucide.createElement(iconData);
+svg.setAttribute("width", size);
+svg.setAttribute("height", size);
+if (className) svg.setAttribute("class", className);
+ref.current.appendChild(svg);
+}, [name, size, className]);
+return <span ref={ref}></span>;
+};
+
+const CustomImage = ({ src, fallbackIcon, size = 20, className = "" }) => {
+if (src) return <div style={{width: size, height: size}} className={`flex justify-center items-center overflow-hidden ${className}`}><img src={src} className="w-full h-full object-contain" alt="icon" /></div>;
+return <Icon name={fallbackIcon} size={size} className={className} />;
+};
+
+const compressImage = (file, callback) => {
+if (!file) return;
+const reader = new FileReader();
+reader.readAsDataURL(file);
+reader.onload = e => {
+const img = new Image(); img.src = e.target.result;
+img.onload = () => {
+const canvas = document.createElement('canvas'); 
+const MAX = 500; 
+let w = img.width, h = img.height;
+if (w > h) { if (w > MAX) { h *= MAX / w; w = MAX; } } else { if (h > MAX) { w *= MAX / h; h = MAX; } }
+canvas.width = w; canvas.height = h;
+canvas.getContext('2d').drawImage(img, 0, 0, w, h);
+callback(canvas.toDataURL('image/jpeg', 0.5));
+};
+};
+};
+
+const optBadanUsaha = ['Usaha Perseorangan / UD', 'Persekutuan Perdata', 'Firma (Fa)', 'CV (Commanditaire Vennootschap)', 'PT Perorangan', 'PT (Persetoan Terbatas)', 'PT Terbuka (Tbk)', 'Koperasi', 'Persero (BUMN)', 'Lainnya'];
+const optPapanNama = ['Ada', 'Tidak Ada'];
+const optStatusPegawai = ['Tetap', 'Tidak Tetap/Kontrak'];
+const optPembayaranGaji = ['Transfer', 'Tunai', 'Transfer & Tunai'];
+const optValidasi = ['Benar', 'Tidak Benar', 'Tidak Diketahui', 'Ragu Ragu'];
+const optStatusTempat = ['Milik Sendiri', 'Sewa/Kontrak', 'Kerjasama', 'Pinjam', 'Lainnya'];
+const optKondisiAktivitas = ['Ramai Sekali', 'Ramai', 'Cukup Ramai', 'Tidak Terlalu Ramai', 'Sepi', 'Tidak Ada Aktivitas'];
+const optPesaing = ['Banyak', 'Cukup', 'Sedikit', 'Tidak Ada'];
+const optLokasi = ['Strategis', 'Kawasan Industri', 'Perkantoran', 'Permukiman', 'Lainnya'];
+const optKemampuan = ['Baik Sekali', 'Baik', 'Cukup', 'Kurang', 'Tidak Ada'];
+const optTipeProduk = ['Subsidi', 'Non Subsidi', 'Non KPR', 'Lainnya'];
+const optLayak = ['Layak Huni', 'Kurang Layak Huni', 'Tidak Layak Huni'];
+
+const formsConfig = {
+'OTS Karyawan': [
+{ section: 'I. Data Observasi', fields: [
+{ name: 'Observasi_ID', label: 'Observasi ID (Auto)', type: 'text', readOnly: true },
+{ name: 'Nama_Nasabah', label: 'Nama Nasabah', type: 'text', required: true },
+{ name: 'Tanggal_Observasi', label: 'Tanggal Observasi', type: 'date', required: true },
+{ name: 'Waktu_Observasi', label: 'Waktu Observasi', type: 'time', required: true }
+]},
+{ section: 'II. Data Perusahaan', fields: [
+{ name: 'Nama_Perusahaan', label: 'Nama Perusahaan', type: 'text', required: true },
+{ name: 'No_Telepon_Perusahaan', label: 'No Telepon Perusahaan', type: 'tel' },
+{ name: 'Alamat_Perusahaan', label: 'Alamat Perusahaan', type: 'address', required: true },
+{ name: 'Nama_Pemilik_Perusahaan', label: 'Nama Pemilik Perusahaan', type: 'text' },
+{ name: 'Bentuk_Badan_Usaha', label: 'Bentuk Badan Usaha', type: 'select', options: optBadanUsaha, required: true },
+{ name: 'Bidang_Usaha', label: 'Bidang Usaha', type: 'text' },
+{ name: 'Lama_Perusahaan_Berdiri', label: 'Lama Perusahaan Berdiri (Thn)', type: 'number' },
+{ name: 'Jumlah_Pegawai', label: 'Jumlah Pegawai', type: 'number' },
+{ name: 'Jumlah_Cabang', label: 'Jumlah Cabang', type: 'number' },
+{ name: 'Waktu_Operasional_Usaha', label: 'Waktu Operasional Usaha', type: 'text' },
+{ name: 'Papan_Nama', label: 'Papan Nama', type: 'select', options: optPapanNama },
+]},
+{ section: 'III. Narasumber & Pegawai', fields: [
+{ name: 'Narasumber_Utama', label: 'Narasumber Utama', type: 'text', required: true },
+{ name: 'Jabatan_Narsum', label: 'Jabatan Narsum', type: 'text', required: true },
+{ name: 'Narasumber_Tambahan', label: 'Narasumber Tambahan', type: 'text' },
+{ name: 'Jabatan_Nartam', label: 'Jabatan Nartam', type: 'text' },
+{ name: 'Status_Pegawai', label: 'Status Pegawai', type: 'select', options: optStatusPegawai, required: true },
+{ name: 'Masa_Kerja_Nasabah', label: 'Masa Kerja Nasabah (Thn)', type: 'number', required: true },
+{ name: 'Jabatan_Nasabah', label: 'Jabatan Nasabah', type: 'text', required: true },
+{ name: 'Usia_Pensiun', label: 'Usia Pensiun', type: 'number' },
+]},
+{ section: 'IV. Finansial & Pinjaman', fields: [
+{ name: 'Gaji_Pokok', label: 'Gaji Pokok', type: 'number', required: true },
+{ name: 'Tunjangan_Tetap', label: 'Tunjangan Tetap', type: 'number' },
+{ name: 'Tunjangan_Tdk_Tetap', label: 'Tunjangan Tdk Tetap', type: 'number' },
+{ name: 'Penghasilan_Lainnya', label: 'Penghasilan Lainnya', type: 'number' },
+{ name: 'Total_Gaji_Nasabah', label: 'Total Gaji Nasabah (Auto)', type: 'number', readOnly: true },
+{ name: 'Pembayaran_Gaji', label: 'Pembayaran Gaji', type: 'select', options: optPembayaranGaji, required: true },
+{ name: 'Bank_Penggajian', label: 'Bank Penggajian', type: 'text' },
+{ name: 'Tanggal_Gaji', label: 'Tanggal Gaji (Tgl)', type: 'number' },
+{ name: 'Persentase_Transfer', label: 'Persentase Transfer (%)', type: 'number' },
+{ name: 'Persentase_Tunai', label: 'Persentase Tunai (%)', type: 'number', readOnly: true },
+{ name: 'Instansi_Pemberi_Pembiayaan', label: 'Instansi Pemberi Pembiayaan', type: 'text', required: true },
+{ name: 'Total_Pinjaman_Lain_Nasabah', label: 'Total Pinjaman Lain Nasabah', type: 'number', required: true },
+{ name: 'Jangka_Waktu_Pinjaman', label: 'Jangka Waktu Pinjaman (Bln)', type: 'number', required: true },
+{ name: 'Jumlah_Angsuran_Lain', label: 'Jumlah Angsuran Lain', type: 'number' },
+]},
+{ section: 'V. Validasi & Dokumentasi', fields: [
+{ name: 'Validasi_Pekerjaan_Nasabah', label: 'Validasi Pekerjaan Nasabah', type: 'select', options: optValidasi, required: true },
+{ name: 'Jabatan_Nasabah_Validasi', label: 'Jabatan Nasabah Validasi', type: 'text' },
+{ name: 'Catatan_Tambahan', label: 'Catatan Tambahan', type: 'textarea' },
+{ name: 'Foto_Depan_Kantor', label: 'Foto Depan Kantor', type: 'photo', required: true },
+{ name: 'Selfie_Depan_Kantor', label: 'Selfie Depan Kantor', type: 'photo', required: true },
+{ name: 'Foto_Dalam_Kantor', label: 'Foto Dalam Kantor', type: 'photo' },
+{ name: 'Foto_Petugas_dan_Narsum', label: 'Foto Petugas dan Narsum', type: 'photo' },
+{ name: 'Foto_Lingkungan', label: 'Foto Lingkungan', type: 'photo' },
+{ name: 'Foto_Perusahaan', label: 'Foto Perusahaan', type: 'photo' },
+]},
+{ section: 'VI. Tanda Tangan & Pengesahan', fields: [
+{ name: 'Tanda_Tangan_Narsum_1', label: 'Tanda_Tangan_Narsum_1', type: 'signature', required: true },
+{ name: 'Tanda_Tangan_Narsum_2', label: 'Tanda_Tangan_Narsum_2', type: 'signature' },
+{ name: 'Nama_Petugas', label: 'Nama Petugas', type: 'text', required: true },
+{ name: 'Jabatan_Petugas', label: 'Jabatan Petugas', type: 'text' },
+{ name: 'Tanda_Tangan_Petugas', label: 'Tanda Tangan Petugas', type: 'signature', required: true },
+{ name: 'Nama_Atasan_1', label: 'Nama Atasan 1', type: 'text' },
+{ name: 'Jabatan_Atasan_1', label: 'Jabatan Atasan 1', type: 'text' },
+{ name: 'Tanda_Tangan_Atasan', label: 'Tanda Tangan Atasan', type: 'signature' },
+{ name: 'Nama_Atasan_2', label: 'Nama Atasan 2', type: 'text' },
+{ name: 'Jabatan_Atasan_2', label: 'Jabatan Atasan 2', type: 'text' },
+]}
+],
+'OTS Usaha': [
+{ section: 'I. Data Nasabah & Usaha', fields: [
+{ name: 'Observasi_ID', label: 'Observasi ID (Auto)', type: 'text', readOnly: true },
+{ name: 'Nama_Nasabah', label: 'Nama Nasabah', type: 'text', required: true },
+{ name: 'Tanggal_Observasi', label: 'Tanggal Observasi', type: 'date', required: true },
+{ name: 'Waktu_Observasi', label: 'Waktu Observasi', type: 'time', required: true },
+{ name: 'No_Telp_Nasabah', label: 'No Telp Nasabah', type: 'tel' },
+{ name: 'Narasumber_Utama', label: 'Narasumber Utama', type: 'text', required: true },
+{ name: 'Jabatan_Narsum', label: 'Jabatan Narsum', type: 'text', required: true },
+{ name: 'Narasumber_Tambahan', label: 'Narasumber Tambahan', type: 'text' },
+{ name: 'Hubungan_Dengan_Nasabah', label: 'Hubungan Dengan Nasabah', type: 'text' },
+]},
+{ section: 'II. Profil Usaha', fields: [
+{ name: 'Nama_Tempat_Usaha', label: 'Nama Tempat Usaha', type: 'text', required: true },
+{ name: 'Alamat_Tempat_Usaha', label: 'Alamat Tempat Usaha', type: 'address', required: true },
+{ name: 'No_Telp', label: 'No Telp', type: 'tel' },
+{ name: 'Bentuk_Badan_Usaha', label: 'Bentuk Badan Usaha', type: 'select', options: optBadanUsaha, required: true },
+{ name: 'Bidang_Usaha_Nasabah', label: 'Bidang Usaha Nasabah', type: 'text', required: true },
+{ name: 'Konsumen_Target_Pasar', label: 'Konsumen Target Pasar', type: 'text' },
+{ name: 'Daftar_Supplier', label: 'Daftar Supplier', type: 'textarea' },
+{ name: 'Lama_Usaha', label: 'Lama Usaha (Thn)', type: 'number' },
+{ name: 'Status_Tempat_Usaha', label: 'Status Tempat Usaha', type: 'select', options: optStatusTempat },
+{ name: 'Jumlah_Pegawai', label: 'Jumlah Pegawai', type: 'number' },
+{ name: 'Hari_Kerja_Per_Minggu', label: 'Hari Kerja Per Minggu', type: 'number' },
+{ name: 'Total_Jam_Kerja_Harian', label: 'Total Jam Kerja Harian', type: 'number' },
+{ name: 'Mulai_Jam', label: 'Mulai Jam', type: 'time' },
+{ name: 'Selesai_Jam', label: 'Selesai Jam', type: 'time' },
+]},
+{ section: 'III. Finansial', fields: [
+{ name: 'Rata-Rata_Penj_Kotor_Harian', label: 'Rata-Rata Penj Kotor Harian', type: 'number', required: true },
+{ name: 'Rata-Rata_Penj_Kotor_Bulanan', label: 'Rata-Rata Penj Kotor Bulanan', type: 'number', readOnly: true },
+{ name: 'Biaya_Ops_Harian', label: 'Biaya Ops Harian', type: 'number', required: true },
+{ name: 'Biaya_Ops_Bulanan', label: 'Biaya Ops Bulanan', type: 'number', readOnly: true },
+{ name: 'Biaya_Sewa_Harian', label: 'Biaya Sewa Harian', type: 'number' },
+{ name: 'Biaya_Sewa_Bulanan', label: 'Biaya Sewa Bulanan', type: 'number' },
+{ name: 'Biaya_Gaji_Pegawai', label: 'Biaya Gaji Pegawai', type: 'number' },
+{ name: 'Biaya_Lainnya', label: 'Biaya Lainnya', type: 'number' },
+]},
+{ section: 'IV. Analisa Pasar', fields: [
+{ name: 'Kondisi_Aktifitas_Usaha', label: 'Kondisi Aktifitas Usaha', type: 'select', options: optKondisiAktivitas },
+{ name: 'Tingkat_Persaingan', label: 'Tingkat Persaingan', type: 'select', options: optPesaing },
+{ name: 'Lokasi_Usaha', label: 'Lokasi Usaha', type: 'select', options: optLokasi },
+{ name: 'Kemampuan_Usaha', label: 'Kemampuan Usaha', type: 'select', options: optKemampuan },
+{ name: 'Prospek_Usaha', label: 'Prospek Usaha', type: 'select', options: optKemampuan },
+]},
+{ section: 'V. Validasi & Dokumentasi', fields: [
+{ name: 'Catatan_Lainnya', label: 'Catatan Lainnya', type: 'textarea' },
+{ name: 'Validasi_Usaha_Nasabah', label: 'Validasi Usaha Nasabah', type: 'select', options: optValidasi, required: true },
+{ name: 'Catatan_Khusus', label: 'Catatan Khusus', type: 'textarea' },
+{ name: 'Foto_Usaha', label: 'Foto Usaha', type: 'photo', required: true },
+{ name: 'Selfie_Petugas', label: 'Selfie Petugas', type: 'photo', required: true },
+{ name: 'Foto_Kondisi_Sekitar', label: 'Foto Kondisi Sekitar', type: 'photo' },
+{ name: 'Foto_Lokasi_Usaha_Nasabah', label: 'Foto Lokasi Usaha Nasabah', type: 'photo' },
+]},
+{ section: 'VI. Tanda Tangan & Pengesahan', fields: [
+{ name: 'Tanda_Tangan_Narsum_1', label: 'Tanda_Tangan_Narsum_1', type: 'signature', required: true },
+{ name: 'Tanda_Tangan_Narsum_2', label: 'Tanda_Tangan_Narsum_2', type: 'signature' },
+{ name: 'Nama_Petugas', label: 'Nama Petugas', type: 'text', required: true },
+{ name: 'Jabatan_Petugas', label: 'Jabatan Petugas', type: 'text' },
+{ name: 'Tanda_Tangan_Petugas', label: 'Tanda Tangan Petugas', type: 'signature', required: true },
+{ name: 'Nama_Atasan_1', label: 'Nama Atasan 1', type: 'text' },
+{ name: 'Jabatan_Atasan_1', label: 'Jabatan Atasan 1', type: 'text' },
+{ name: 'Tanda_Tangan_Atasan', label: 'Tanda Tangan Atasan', type: 'signature' },
+{ name: 'Nama_Atasan_2', label: 'Nama Atasan 2', type: 'text' },
+{ name: 'Jabatan_Atasan_2', label: 'Jabatan Atasan 2', type: 'text' },
+]}
+],
+'LPA': [
+{ section: 'I. Data Agunan', fields: [
+{ name: 'LPA_ID', label: 'LPA ID (Auto)', type: 'text', readOnly: true },
+{ name: 'No_LPA', label: 'No LPA', type: 'text' },
+{ name: 'Nama_Perumahan', label: 'Nama Perumahan', type: 'text', required: true },
+{ name: 'Alamat_Perumahan', label: 'Alamat Perumahan', type: 'address', required: true },
+{ name: 'Blok', label: 'Blok', type: 'text' },
+{ name: 'No_Unit', label: 'No Unit', type: 'text' },
+{ name: 'Tipe_Produk', label: 'Tipe Produk', type: 'select', options: optTipeProduk, required: true },
+{ name: 'Tanggal_Order', label: 'Tanggal Order', type: 'date' },
+{ name: 'Tanggal_Survey', label: 'Tanggal Survey', type: 'date', required: true },
+{ name: 'Objek_Agunan', label: 'Objek Agunan', type: 'text' },
+{ name: 'Nama_Nasabah', label: 'Nama Nasabah', type: 'text', required: true },
+]},
+{ section: 'II. Dokumentasi Foto', fields: [
+{ name: 'Foto_Tampak_Depan', label: 'Foto Tampak Depan', type: 'photo', required: true },
+{ name: 'Selfie_Petugas', label: 'Selfie Petugas', type: 'photo', required: true },
+{ name: 'Foto_Jalan_Lingkungan', label: 'Foto Jalan Lingkungan', type: 'photo' },
+{ name: 'Foto_Ruangan', label: 'Foto Ruangan', type: 'photo' },
+{ name: 'Foto_Kamar_Mandi', label: 'Foto Kamar Mandi', type: 'photo' },
+{ name: 'Foto_KWH_Listrik', label: 'Foto KWH Listrik', type: 'photo' },
+{ name: 'Foto_Saluran_Drainase', label: 'Foto Saluran Drainase', type: 'photo' },
+{ name: 'Foto_Instalasi_Air', label: 'Foto Instalasi Air', type: 'photo' },
+{ name: 'Foto_Plat_No_Rumah', label: 'Foto Plat No Rumah', type: 'photo' },
+]},
+{ section: 'III. Spesifikasi Teknis', fields: [
+{ name: 'Spek_Jalan_Utama', label: 'Spek Jalan Utama', type: 'text' },
+{ name: 'Spek_Jalan_Lingkungan', label: 'Spek Jalan Lingkungan', type: 'text' },
+{ name: 'Saluran_Utama', label: 'Saluran Utama', type: 'text' },
+{ name: 'Saluran_Lingkungan', label: 'Saluran Lingkungan', type: 'text' },
+{ name: 'Listrik', label: 'Listrik', type: 'text' },
+{ name: 'Spek_Air_Bersih', label: 'Spek Air Bersih', type: 'text' },
+{ name: 'Telepon', label: 'Telepon', type: 'tel' },
+{ name: 'Layak_Huni', label: 'Layak Huni', type: 'select', options: optLayak, required: true },
+{ name: 'Catatan', label: 'Catatan', type: 'textarea' },
+]},
+{ section: 'IV. Pengesahan', fields: [
+{ name: 'Nama_Petugas', label: 'Nama Petugas', type: 'text', required: true },
+{ name: 'Jabatan_Petugas', label: 'Jabatan Petugas', type: 'text' },
+{ name: 'Tanda_Tangan_Petugas', label: 'Tanda Tangan Petugas', type: 'signature', required: true },
+{ name: 'Nama_Atasan_1', label: 'Nama Atasan 1', type: 'text' },
+{ name: 'Jabatan_Atasan_1', label: 'Jabatan Atasan 1', type: 'text' },
+{ name: 'Nama_Atasan_2', label: 'Nama Atasan 2', type: 'text' },
+{ name: 'Jabatan_Atasan_2', label: 'Jabatan Atasan 2', type: 'text' },
+{ name: 'Pejabat_Penugasan', label: 'Pejabat Penugasan', type: 'text' },
+{ name: 'Jabatan_Penugasan', label: 'Jabatan Penugasan', type: 'text' },
+]}
+]
+};
+
+// --- KOMPONEN MODAL DETAIL ---
+const CustomerDetailModal = ({ item, onClose, onEdit }) => {
+const [data, setData] = useState(null);
+const [loading, setLoading] = useState(true);
+const localDocs = IDB.getGeneratedDocs().filter(d => d.id === item?.id);
+
+useEffect(() => {
+    if (!item) return;
+    setLoading(true);
+    if(typeof google !== 'undefined' && google.script) {
+        google.script.run.withSuccessHandler(res => {
+            setData(res);
+            setLoading(false);
+        }).getDataById(item.type, item.id);
+    } else {
+        setTimeout(() => {
+            setData({
+                Nama_Nasabah: item.name,
+                Alamat_Perusahaan: "Jl. Sudirman No 123, Jakarta\n\nLink Maps: https://maps.google.com/?q=-6.2,106.8",
+                No_Telepon_Perusahaan: "081234567890",
+                Total_Gaji_Nasabah: "8500000",
+                Tanggal_Observasi_TEXT: "Senin, 11 Juni 2026",
+                Waktu_Observasi: "10:30"
+            });
+            setLoading(false);
+        }, 800);
+    }
+}, [item]);
+
+if (!item) return null;
+
+let addressClean = '-';
+let mapsUrl = '';
+let phone = '';
+let income = '';
+let dateStr = item.date;
+let timeStr = '-';
+
+if (data) {
+    const addressRaw = data.Alamat_Perusahaan || data.Alamat_Tempat_Usaha || data.Alamat_Perumahan || '-';
+    addressClean = addressRaw;
+    if(addressRaw.includes('Link Maps:')) {
+        const parts = addressRaw.split('Link Maps:');
+        addressClean = parts[0].trim();
+        mapsUrl = parts[1].trim();
+    } else if (addressClean !== '-') {
+        mapsUrl = `https://maps.google.com/?q=${encodeURIComponent(addressClean)}`;
+    }
+    phone = data.No_Telp_Nasabah || data.No_Telepon_Perusahaan || data.No_Telp || data.Telepon || '';
+    income = data.Total_Gaji_Nasabah || data['Rata-Rata_Penj_Kotor_Bulanan'] || '';
+    dateStr = data.Tanggal_Observasi_TEXT || data.Tanggal_Survey_TEXT || data.Tanggal_Observasi || data.Tanggal_Survey || item.date;
+    timeStr = data.Waktu_Observasi || '-';
+}
+
+return (
+    <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm">
+        <div className="bg-white w-full max-w-sm rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[90vh]">
+            <div className="flex justify-between items-center p-3.5 border-b border-gray-100 bg-gray-50">
+                <div className="flex items-center gap-2">
+                    <div className="w-6 h-6 rounded bg-primary/10 text-primary flex items-center justify-center"><Icon name="user" size={12}/></div>
+                    <h3 className="font-bold text-[11px] text-neutral">Detail Nasabah</h3>
+                </div>
+                <button onClick={onClose} className="w-6 h-6 flex items-center justify-center rounded-full bg-gray-200 hover:bg-gray-300 text-gray-600 transition-colors"><Icon name="x" size={12}/></button>
+            </div>
+            
+            <div className="p-4 overflow-y-auto flex-1">
+                {loading ? (
+                    <div className="flex flex-col items-center justify-center py-10">
+                        <Icon name="loader" className="animate-spin text-primary mb-2" size={20} />
+                        <span className="text-[10px] text-gray-500 font-medium">Menarik data dari sistem...</span>
+                    </div>
+                ) : data ? (
+                    <div className="space-y-3.5">
+                        <div>
+                            <p className="text-[9px] text-gray-400 font-semibold uppercase mb-0.5">Nama Nasabah</p>
+                            <p className="text-xs font-bold text-neutral">{item.name}</p>
+                        </div>
+                        <div className="grid grid-cols-2 gap-3">
+                            <div>
+                                <p className="text-[9px] text-gray-400 font-semibold uppercase mb-0.5">Tipe Form</p>
+                                <span className="text-[9px] font-bold text-primary bg-secondary px-1.5 py-0.5 rounded border border-green-200">{item.type}</span>
+                            </div>
+                            <div>
+                                <p className="text-[9px] text-gray-400 font-semibold uppercase mb-0.5">ID Transaksi</p>
+                                <p className="text-[10px] font-mono text-gray-700">{item.id}</p>
+                            </div>
+                        </div>
+                        <div className="grid grid-cols-2 gap-3">
+                            <div>
+                                <p className="text-[9px] text-gray-400 font-semibold uppercase mb-0.5">Tgl Survey</p>
+                                <p className="text-[10px] text-gray-700 font-medium">{dateStr}</p>
+                            </div>
+                            <div>
+                                <p className="text-[9px] text-gray-400 font-semibold uppercase mb-0.5">Waktu Survey</p>
+                                <p className="text-[10px] text-gray-700 font-medium">{timeStr}</p>
+                            </div>
+                        </div>
+                        {income && (
+                            <div>
+                                <p className="text-[9px] text-gray-400 font-semibold uppercase mb-0.5">Est. Penghasilan / Penjualan</p>
+                                <p className="text-[11px] font-bold text-green-600">Rp {Number(income).toLocaleString('id-ID')}</p>
+                            </div>
+                        )}
+                        <div>
+                            <p className="text-[9px] text-gray-400 font-semibold uppercase mb-0.5">Lokasi / Alamat</p>
+                            <p className="text-[10px] text-gray-700 leading-snug whitespace-pre-wrap">{addressClean}</p>
+                        </div>
+
+                        {/* Tampilkan daftar dokumen yang pernah digenerate */}
+                        {localDocs.length > 0 && (
+                            <div className="pt-2 border-t border-gray-100 mt-2">
+                                <p className="text-[9px] text-gray-400 font-semibold uppercase mb-1.5">File Laporan</p>
+                                <div className="flex flex-wrap gap-2">
+                                    {localDocs.map((doc, idx) => (
+                                        <a key={idx} href={doc.url} target="_blank" className={`px-2.5 py-1.5 text-[9px] font-bold rounded flex items-center gap-1 shadow-sm transition-colors border ${doc.format === 'pdf' ? 'bg-red-50 text-red-600 border-red-100 hover:bg-red-100' : 'bg-blue-50 text-blue-600 border-blue-100 hover:bg-blue-100'}`}>
+                                            <Icon name="file-text" size={10} /> Lihat {doc.format.toUpperCase()}
+                                        </a>
+                                    ))}
+                                </div>
+                            </div>
+                        )}
+                    </div>
+                ) : (
+                    <div className="text-center py-6">
+                        <Icon name="alert-circle" size={24} className="mx-auto text-red-400 mb-2"/>
+                        <p className="text-[10px] text-gray-500">Data detail belum tersinkronisasi sempurna.</p>
+                    </div>
+                )}
+            </div>
+            
+            {data && (
+                <div className="p-3 border-t border-gray-100 bg-gray-50 space-y-2">
+                    <div className="flex gap-2">
+                        {mapsUrl && (
+                            <a href={mapsUrl} target="_blank" className="flex-1 py-2 bg-blue-100 text-blue-700 rounded-lg flex items-center justify-center gap-1.5 text-[10px] font-bold hover:bg-blue-200 transition-colors">
+                                <Icon name="map-pin" size={12} /> Buka Maps
+                            </a>
+                        )}
+                        {phone && (
+                            <a href={`tel:${phone}`} className="flex-1 py-2 bg-green-100 text-green-700 rounded-lg flex items-center justify-center gap-1.5 text-[10px] font-bold hover:bg-green-200 transition-colors">
+                                <Icon name="phone" size={12} /> Hubungi
+                            </a>
+                        )}
+                    </div>
+                    <button onClick={() => { onClose(); onEdit(item.id, item.type); }} className="w-full py-2 bg-primary text-white rounded-lg flex items-center justify-center gap-1.5 text-[10px] font-bold shadow-sm hover:bg-green-800 transition-colors">
+                        <Icon name="edit" size={12} /> Buka & Edit Form Penuh
+                    </button>
+                </div>
+            )}
+        </div>
+    </div>
+)
+};
+
+
+const SignatureInput = ({ label, onChange, value, required }) => {
+const canvasRef = useRef(null);
+const padRef = useRef(null);
+const [isEditing, setIsEditing] = useState(false);
+const borderClass = value ? 'border-primary bg-green-50/10' : (required ? 'border-orange-300 bg-orange-50/20' : 'border-gray-300');
+
+useEffect(() => {
+if (isEditing && canvasRef.current && !padRef.current && window.SignaturePad) {
+padRef.current = new window.SignaturePad(canvasRef.current, { backgroundColor: '#ffffff', penColor: '#000000' });
+if(value) padRef.current.fromDataURL(value);
+padRef.current.addEventListener("endStroke", () => onChange(padRef.current.toDataURL('image/jpeg', 0.5)));
+}
+}, [isEditing]);
+
+const clear = () => { if (padRef.current) { padRef.current.clear(); onChange(''); } };
+const closeEdit = () => { setIsEditing(false); padRef.current = null; };
+
+if (!isEditing) {
+  return (
+    <div className="mb-2 col-span-full">
+      <label className="text-[9px] font-bold text-neutral mb-1 flex items-center gap-1">{label} {required && <span className="text-red-500">*</span>}</label>
+      <div className={`border rounded-lg shadow-inner flex items-center justify-center cursor-pointer transition-colors ${value ? 'h-20 bg-green-50 border-green-200' : 'h-10 bg-gray-50 border-gray-300 hover:bg-gray-100'}`} onClick={() => setIsEditing(true)}>
+        {value ? <img src={value} className="h-full object-contain" /> : <span className="text-[9px] text-gray-500 font-semibold"><Icon name="pen-tool" size={12} className="inline mr-1" />Klik untuk Tanda Tangan</span>}
+      </div>
+    </div>
+  );
+}
+
+return (
+<div className="mb-2 col-span-full">
+<label className="text-[9px] font-bold text-neutral mb-1 flex items-center gap-1">{label} {required && <span className="text-red-500">*</span>}</label>
+<div className={`relative border rounded-lg overflow-hidden shadow-inner transition-colors ${borderClass}`}>
+<canvas ref={canvasRef} className="sig-canvas w-full h-20"></canvas>
+<div className="absolute top-1.5 right-1.5 flex gap-1">
+  <button type="button" onClick={closeEdit} className="text-[8px] bg-green-50 text-green-700 px-1.5 py-0.5 rounded border border-green-200 font-semibold z-10">Selesai</button>
+  <button type="button" onClick={clear} className="text-[8px] bg-red-50 text-red-600 px-1.5 py-0.5 rounded border border-red-200 font-semibold z-10">Hapus</button>
+</div>
+</div>
+</div>
+);
+};
+
+const PhotoInput = ({ label, value, onChange, required }) => {
+const [isProcessing, setIsProcessing] = useState(false);
+const borderClass = value ? 'border-primary bg-green-50/20 border-solid' : (required ? 'border-orange-300 bg-orange-50/30 border-dashed' : 'border-gray-300 border-dashed bg-gray-50');
+
+const processPhotoWithWatermark = (file) => {
+if (!file) return;
+setIsProcessing(true);
+const reader = new FileReader();
+reader.readAsDataURL(file);
+reader.onload = e => {
+const img = new Image(); img.src = e.target.result;
+img.onload = () => {
+const canvas = document.createElement('canvas'); 
+const MAX = 500; 
+let w = img.width, h = img.height;
+if (w > h) { if (w > MAX) { h *= MAX / w; w = MAX; } } else { if (h > MAX) { w *= MAX / h; h = MAX; } }
+canvas.width = w; canvas.height = h;
+const ctx = canvas.getContext('2d');
+ctx.drawImage(img, 0, 0, w, h);
+
+const appendWatermark = (lat, lng) => {
+    drawWatermark(canvas, ctx, lat, lng);
+    onChange(canvas.toDataURL('image/jpeg', 0.5));
+    setIsProcessing(false);
+};
+
+if (navigator.geolocation) {
+navigator.geolocation.getCurrentPosition(
+pos => appendWatermark(pos.coords.latitude, pos.coords.longitude),
+err => appendWatermark(null, null), 
+{ enableHighAccuracy: false, timeout: 5000, maximumAge: 10000 }
+);
+} else {
+appendWatermark(null, null);
+}
+};
+};
+};
+
+const drawWatermark = (canvas, ctx, lat, lng) => {
+const timeStr = new Date().toLocaleString('id-ID');
+const locStr = lat ? `Lat: ${lat.toFixed(6)}, Lng: ${lng.toFixed(6)}` : 'GPS Tdk Tersedia / Tdk Diizinkan';
+const barHeight = Math.max(50, canvas.height * 0.12); 
+ctx.fillStyle = 'rgba(0,0,0,0.7)'; 
+ctx.fillRect(0, canvas.height - barHeight, canvas.width, barHeight);
+ctx.fillStyle = '#ffffff'; 
+ctx.font = `bold ${Math.max(14, barHeight * 0.35)}px sans-serif`;
+ctx.shadowColor = "black";
+ctx.shadowBlur = 4;
+ctx.shadowOffsetX = 1;
+ctx.shadowOffsetY = 1;
+ctx.fillText(`📅 ${timeStr}`, 15, canvas.height - (barHeight * 0.55));
+ctx.fillStyle = '#FFD700'; 
+ctx.fillText(`📍 ${locStr}`, 15, canvas.height - (barHeight * 0.15));
+};
+
+return (
+<div className="flex flex-col items-center mb-2">
+<p className="text-[9px] font-bold text-neutral mb-1 text-center flex gap-1 justify-center">{label} {required && <span className="text-red-500">*</span>}</p>
+<label className={`w-full h-16 rounded-lg border flex flex-col items-center justify-center text-gray-400 cursor-pointer overflow-hidden relative shadow-inner transition-colors ${borderClass}`}>
+{isProcessing ? (
+<div className="flex flex-col items-center"><Icon name="loader" size={16} className="animate-spin text-primary mb-1" /><span className="text-[8px] text-primary font-bold">Membaca GPS...</span></div>
+) : value ? (
+<img src={value} alt={label} className="w-full h-full object-cover" />
+) : (
+<Fragment><Icon name="camera" size={16} className={required ? "mb-1 text-orange-400" : "mb-1 text-primary"} /><span className={`text-[8px] font-semibold ${required ? 'text-orange-500' : 'text-primary'}`}>AMBIL FOTO</span></Fragment>
+)}
+<input type="file" accept="image/*" capture="environment" className="hidden" onChange={e => e.target.files && e.target.files[0] && processPhotoWithWatermark(e.target.files[0])} disabled={isProcessing} />
+</label>
+</div>
+);
+};
+
+// --- MAIN PAGES ---
+const FormPage = ({ formType, onBack, initialDraftId = null, initialHistoryId = null }) => {
+const [formData, setFormData] = useState({});
+const [isSubmitting, setIsSubmitting] = useState(false);
+const [isGenerating, setIsGenerating] = useState(false);
+const [showFormatModal, setShowFormatModal] = useState(false);
+const [generatedDoc, setGeneratedDoc] = useState(null); 
+const [isLoadingHistory, setIsLoadingHistory] = useState(false);
+
+const config = formsConfig[formType];
+
+useEffect(() => {
+const loadData = async () => {
+try {
+if (initialHistoryId) {
+    setIsLoadingHistory(true);
+    if(typeof google !== 'undefined' && google.script) {
+        google.script.run.withSuccessHandler(data => {
+            if(data) setFormData(data);
+            setIsLoadingHistory(false);
+        }).getDataById(formType, initialHistoryId);
+    } else {
+        setTimeout(() => setIsLoadingHistory(false), 1000);
+    }
+} else if (initialDraftId) {
+    const drafts = await IDB.getDrafts();
+    const d = drafts.find(x => x.id === initialDraftId);
+    if (d) setFormData(d.data);
+} else {
+    const autoSave = await IDB.getAutoSave(formType);
+    if (autoSave) setFormData(autoSave);
+}
+} catch(e) { setIsLoadingHistory(false); }
+};
+loadData();
+}, [formType, initialDraftId, initialHistoryId]);
+
+const handleChange = (name, value) => {
+setFormData(prev => {
+  let newData = { ...prev };
+  
+  let processedValue = value;
+  const fieldDef = config.flatMap(s => s.fields).find(f => f.name === name);
+  if (fieldDef) {
+    if (fieldDef.type === 'number') {
+        processedValue = processedValue.replace(/[^0-9.]/g, ''); 
+    } else if (fieldDef.type === 'tel' || name.toLowerCase().includes('telp') || name.toLowerCase().includes('telepon')) {
+        processedValue = processedValue.replace(/[^0-9+\-\s()]/g, '');
+    }
+  }
+  
+  newData[name] = processedValue;
+
+  if (name === 'Pembayaran_Gaji' && processedValue !== 'Transfer & Tunai') {
+    newData.Persentase_Transfer = '';
+    newData.Persentase_Tunai = '';
+  }
+  
+  if (name === 'Persentase_Transfer') {
+    const transfer = parseFloat(processedValue) || 0;
+    newData.Persentase_Tunai = Math.max(0, 100 - transfer);
+  }
+
+  if (name === 'Nama_Nasabah') {
+    const autoIdKey = formType === 'LPA' ? 'LPA_ID' : 'Observasi_ID';
+    if (!prev[autoIdKey]) { 
+      const now = new Date();
+      const r = Math.floor(Math.random() * 900) + 100;
+      const d = String(now.getDate()).padStart(2, '0'), m = String(now.getMonth() + 1).padStart(2, '0');
+      const idStr = `${r}-${d}${m}-${String(now.getHours()).padStart(2, '0')}${String(now.getMinutes()).padStart(2, '0')}-${processedValue.replace(/\s+/g, '').substring(0,10).toUpperCase()}`;
+      newData[autoIdKey] = idStr;
+    }
+  }
+
+  if (formType === 'OTS Karyawan' && ['Gaji_Pokok', 'Tunjangan_Tetap', 'Penghasilan_Lainnya', 'Tunjangan_Tdk_Tetap'].includes(name)) {
+    newData.Total_Gaji_Nasabah = (parseFloat(newData.Gaji_Pokok)||0) + (parseFloat(newData.Tunjangan_Tetap)||0) + (parseFloat(newData.Tunjangan_Tdk_Tetap)||0) + (parseFloat(newData.Penghasilan_Lainnya)||0);
+  }
+  if (formType === 'OTS Usaha') {
+    if (name === 'Rata-Rata_Penj_Kotor_Harian') newData['Rata-Rata_Penj_Kotor_Bulanan'] = (parseFloat(processedValue) || 0) * 30;
+    if (name === 'Biaya_Ops_Harian') newData['Biaya_Ops_Bulanan'] = (parseFloat(processedValue) || 0) * 30;
+  }
+
+  IDB.setAutoSave(formType, newData);
+  return newData;
+});
+};
+
+const handleGetLocation = (fieldName) => {
+if (!navigator.geolocation) return alert("Browser tidak support GPS.");
+handleChange(`${fieldName}_Maps`, 'Mendapatkan titik koordinat...');
+handleChange(fieldName, 'Sedang mencari alamat dari GPS...');
+
+navigator.geolocation.getCurrentPosition(
+async pos => {
+const {latitude, longitude} = pos.coords;
+const link = `https://www.google.com/maps?q=${latitude},${longitude}`;
+handleChange(`${fieldName}_Maps`, link);
+
+try {
+  const res = await fetch(`https://nominatim.openstreetmap.org/reverse?format=json&lat=${latitude}&lon=${longitude}`);
+  const data = await res.json();
+  if(data && data.display_name) {
+    handleChange(fieldName, data.display_name);
+  } else {
+    handleChange(fieldName, `Lat: ${latitude}, Lng: ${longitude}`);
+  }
+} catch(e) {
+  handleChange(fieldName, `Lat: ${latitude}, Lng: ${longitude}`);
+}
+},
+err => {
+alert("Gagal mendapatkan lokasi GPS. Pastikan Location diizinkan di browser.");
+handleChange(`${fieldName}_Maps`, '');
+handleChange(fieldName, '');
+},
+{ enableHighAccuracy: true, timeout: 15000 }
+);
+};
+
+const handleSaveDraft = async () => {
+const draftId = initialDraftId || `draft_${Date.now()}`;
+const draftName = formData.Nama_Nasabah || 'Tanpa Nama';
+await IDB.saveDraft({ id: draftId, formType, name: draftName, date: new Date().toLocaleDateString('id-ID'), data: formData });
+await IDB.clearAutoSave(formType);
+alert("Draft berhasil disimpan ke penyimpanan offline device ini!");
+onBack();
+};
+
+const handleGenerate = (formatType) => {
+const requireds = config.flatMap(s => s.fields).filter(f => f.required);
+const missing = requireds.filter(f => !formData[f.name]);
+if (missing.length > 0) return alert(`Ada ${missing.length} data wajib yang belum diisi!`);
+
+setIsGenerating(true);
+setShowFormatModal(false);
+
+let payloadData = { ...formData };
+Object.keys(payloadData).forEach(key => {
+if(key.endsWith('_Maps') && payloadData[key]) {
+const originalKey = key.replace('_Maps', '');
+payloadData[originalKey] = `${payloadData[originalKey] || ''}\n\nLink Maps: ${payloadData[key]}`;
+delete payloadData[key]; 
+}
+});
+
+const submitId = formType === 'LPA' ? payloadData.LPA_ID : payloadData.Observasi_ID;
+const payload = { type: formType, id: submitId || `TRX-${Date.now()}`, data: payloadData };
+
+if(typeof google !== 'undefined' && google.script) {
+google.script.run
+.withSuccessHandler((res) => { 
+setIsGenerating(false);
+if(res.success) {
+    if(res.driveUrls) setFormData(prev => ({...prev, ...res.driveUrls}));
+    setGeneratedDoc({ url: res.url, format: res.format });
+    IDB.saveGeneratedDoc(submitId, formType, res.url, res.format);
+} else { alert(res.message); }
+})
+.withFailureHandler((err) => { setIsGenerating(false); alert("Error: " + err.message); })
+.generateReport(JSON.stringify(payload), formatType);
+} else {
+setTimeout(() => { 
+setIsGenerating(false);
+setGeneratedDoc({ url: "https://example.com/mock-pdf-preview", format: formatType });
+IDB.saveGeneratedDoc(submitId || `TRX-${Date.now()}`, formType, "https://example.com/mock-pdf-preview", formatType);
+}, 1500);
+}
+};
+
+const handleSubmit = () => {
+const requireds = config.flatMap(s => s.fields).filter(f => f.required);
+const missing = requireds.filter(f => !formData[f.name]);
+if (missing.length > 0) return alert(`Ada ${missing.length} data wajib yang belum diisi!`);
+
+setIsSubmitting(true);
+let payloadData = { ...formData };
+Object.keys(payloadData).forEach(key => {
+if(key.endsWith('_Maps') && payloadData[key]) {
+const originalKey = key.replace('_Maps', '');
+payloadData[originalKey] = `${payloadData[originalKey] || ''}\n\nLink Maps: ${payloadData[key]}`;
+delete payloadData[key]; 
+}
+});
+
+const submitId = formType === 'LPA' ? payloadData.LPA_ID : payloadData.Observasi_ID;
+const payload = { type: formType, id: submitId || `TRX-${Date.now()}`, data: payloadData };
+
+if(typeof google !== 'undefined' && google.script) {
+google.script.run
+.withSuccessHandler(async (res) => { 
+setIsSubmitting(false);
+if(res.success) {
+await IDB.clearAutoSave(formType);
+if(initialDraftId) await IDB.deleteDraft(initialDraftId);
+alert(res.message);
+onBack(); 
+} else { alert(res.message); }
+})
+.withFailureHandler((err) => { setIsSubmitting(false); alert("Error: " + err.message); })
+.processSubmission(JSON.stringify(payload));
+} else {
+setTimeout(async () => { 
+setIsSubmitting(false); alert("Data diupdate (Lokal)"); 
+await IDB.clearAutoSave(formType); onBack(); 
+}, 1500);
+}
+};
+
+if (isLoadingHistory) {
+  return <div className="min-h-screen bg-[#F8FAFC] flex flex-col items-center justify-center text-primary text-sm font-bold"><Icon name="loader" className="animate-spin mb-2" size={24}/> Memuat data dari sistem...</div>;
+}
+
+return (
+<div className="min-h-screen bg-[#F8FAFC]">
+<div className="flex items-center px-3 py-2 bg-white/90 backdrop-blur-md sticky top-0 z-50 border-b border-gray-100 shadow-sm">
+<button onClick={onBack} className="w-7 h-7 bg-white border border-gray-200 rounded-full flex items-center justify-center text-primary shadow-sm mr-2 hover:bg-gray-50 transition-colors">
+<Icon name="arrow-left" size={14} />
+</button>
+<div className="flex flex-col">
+<span className="font-bold text-primary text-xs leading-tight">{formType}</span>
+<span className="text-[8px] text-gray-500 uppercase tracking-wider">{initialHistoryId ? 'Mode Edit Data' : (initialDraftId ? 'Edit Draft' : 'Input Baru (Auto-Saved)')}</span>
+</div>
+</div>
+
+<main className="px-2 py-3 max-w-xl mx-auto flex flex-col min-h-[85vh]">
+<div className="flex-1">
+{config.map((section, idx) => (
+<section key={idx} className="mb-3 bg-white p-3 rounded-xl shadow-sm border border-gray-100">
+<h3 className="flex items-center gap-1.5 mb-2 text-primary font-bold text-[10px] border-b border-gray-100 pb-1.5 uppercase tracking-wide">{section.section}</h3>
+<div className={section.section.includes("Foto") || section.section.includes("Dokumentasi") ? "grid grid-cols-2 gap-2" : "space-y-2"}>
+{(section.fields || []).map(field => {
+const isFilled = formData[field.name] && String(formData[field.name]).trim() !== '';
+
+let isDisabled = false;
+if (field.name === 'Persentase_Transfer' && formData['Pembayaran_Gaji'] !== 'Transfer & Tunai') {
+    isDisabled = true;
+}
+
+const borderClass = isFilled ? 'border-primary bg-green-50/10' : (field.required ? 'border-orange-300 bg-orange-50/20' : 'border-gray-300');
+const finalBorderClass = (field.readOnly || isDisabled) ? 'bg-gray-100 border-gray-200 text-gray-500 font-medium cursor-not-allowed' : borderClass;
+
+if (field.type === 'photo') return <PhotoInput key={field.name} label={field.label} required={field.required} value={formData[field.name]} onChange={(v) => handleChange(field.name, v)} />;
+if (field.type === 'signature') return <SignatureInput key={field.name} label={field.label} required={field.required} value={formData[field.name]} onChange={(v) => handleChange(field.name, v)} />;
+return (
+<div key={field.name} className="col-span-full">
+<div className="flex justify-between items-end mb-0.5">
+<label className="text-[9px] font-bold text-neutral flex items-center gap-1">{field.label} {field.required && <span className="text-red-500">*</span>}</label>
+</div>
+
+{field.type === 'select' ? (
+<select value={formData[field.name] || ''} className={`w-full border rounded-lg px-2 py-1.5 text-[10px] shadow-inner outline-none transition-all ${borderClass}`} onChange={(e) => handleChange(field.name, e.target.value)}>
+<option value="">Pilih...</option>
+{(field.options || []).map(opt => <option key={opt} value={opt}>{opt}</option>)}
+</select>
+) : field.type === 'textarea' ? (
+<textarea rows="2" value={formData[field.name] || ''} className={`w-full border rounded-lg px-2 py-1.5 text-[10px] shadow-inner outline-none transition-all ${borderClass}`} onChange={(e) => handleChange(field.name, e.target.value)}></textarea>
+) : field.type === 'address' ? (
+<div className="space-y-1">
+<textarea rows="2" placeholder="Tulis alamat lengkap disini..." value={formData[field.name] || ''} className={`w-full border rounded-lg px-2 py-1.5 text-[10px] shadow-inner outline-none transition-all ${borderClass}`} onChange={(e) => handleChange(field.name, e.target.value)}></textarea>
+<div className="flex gap-1.5 items-center">
+<div className="relative flex-1">
+<div className="absolute inset-y-0 left-0 pl-2 flex items-center pointer-events-none">
+<Icon name="map" size={10} className="text-gray-400" />
+</div>
+<input type="text" readOnly placeholder="Link Koordinat Maps" value={formData[`${field.name}_Maps`] || ''} className="w-full bg-gray-50 border border-gray-200 text-gray-500 rounded-lg py-1.5 pl-6 pr-2 text-[9px] shadow-inner outline-none" />
+</div>
+<button onClick={() => handleGetLocation(field.name)} className="bg-primary text-white rounded-lg h-6 px-2.5 flex items-center justify-center shadow active:scale-95 transition-transform">
+<Icon name="map-pin" size={12} />
+</button>
+</div>
+</div>
+) : (
+<input type={field.type === 'tel' ? 'text' : field.type} readOnly={field.readOnly || isDisabled} disabled={isDisabled} value={formData[field.name] || ''} placeholder={isDisabled ? "Pilih Transfer & Tunai" : ""} className={`w-full border rounded-lg px-2 py-1.5 text-[10px] shadow-inner outline-none transition-all ${finalBorderClass}`} onChange={(e) => handleChange(field.name, e.target.value)} />
+)}
+
+{field.name === 'Total_Gaji_Nasabah' && isFilled && <div className="mt-1 p-1.5 bg-secondary border border-green-200 rounded text-[9px] text-primary font-bold shadow-inner">Total Gaji: Rp {Number(formData.Total_Gaji_Nasabah).toLocaleString('id-ID')}</div>}
+{field.name === 'Jumlah_Angsuran_Lain' && formData.Jumlah_Angsuran_Lain && formData.Jangka_Waktu_Pinjaman && (
+    <div className="mt-1 p-1.5 bg-blue-50 border border-blue-100 rounded text-[9px] text-blue-700 font-bold shadow-inner flex items-center justify-between">
+        <span>Total Estimasi Angsuran Lain:</span>
+        <span>Rp {(Number(formData.Jumlah_Angsuran_Lain) * Number(formData.Jangka_Waktu_Pinjaman)).toLocaleString('id-ID')}</span>
+    </div>
+)}
+</div>
+);
+})}
+</div>
+</section>
+))}
+</div>
+
+<div className="mt-2 p-2.5 bg-white rounded-xl border border-gray-200 shadow-sm space-y-2 relative">
+{generatedDoc && (
+  <div className="mb-1.5 p-2 bg-blue-50 border border-blue-200 rounded-lg flex items-center justify-between">
+    <div className="flex items-center gap-1.5">
+      <Icon name="check-circle" size={14} className="text-blue-600" />
+      <div>
+        <p className="text-[8px] text-gray-500 leading-tight">Berhasil Digenerate</p>
+        <p className="text-[10px] font-bold text-blue-700 leading-tight">Laporan.{generatedDoc.format}</p>
+      </div>
+    </div>
+    <a href={generatedDoc.url} target="_blank" className="px-2.5 py-1 bg-blue-600 hover:bg-blue-700 text-white text-[9px] font-bold rounded shadow-sm transition-colors">Lihat File</a>
+  </div>
+)}
+
+<div className="flex gap-1.5">
+    <button onClick={handleSaveDraft} disabled={isSubmitting || isGenerating} className="flex-1 py-1.5 bg-white border border-gray-300 text-gray-700 text-[10px] font-bold rounded shadow-sm hover:bg-gray-50 flex justify-center items-center gap-1">
+        <Icon name="save" size={12} /> Draft
+    </button>
+    <div className="relative flex-[1.5]">
+        <button onClick={() => setShowFormatModal(!showFormatModal)} disabled={isSubmitting || isGenerating} className="w-full py-1.5 bg-white border border-primary text-primary text-[10px] font-bold rounded shadow-sm hover:bg-green-50 flex justify-center items-center gap-1">
+            {isGenerating ? <Icon name="loader" className="animate-spin" size={12} /> : <Icon name="file-text" size={12} />} Generate
+        </button>
+        {showFormatModal && (
+            <div className="absolute bottom-full left-0 w-full mb-1.5 bg-white border border-gray-200 rounded-lg shadow-xl overflow-hidden z-50">
+                <button onClick={() => handleGenerate('pdf')} className="w-full text-left px-2.5 py-2 text-[10px] font-bold hover:bg-gray-50 flex items-center gap-1.5 border-b border-gray-100 text-neutral">
+                    <Icon name="file-type-pdf" size={12} className="text-red-500" /> Format PDF
+                </button>
+                <button onClick={() => handleGenerate('doc')} className="w-full text-left px-2.5 py-2 text-[10px] font-bold hover:bg-gray-50 flex items-center gap-1.5 text-neutral">
+                    <Icon name="file-type-doc" size={12} className="text-blue-500" /> Format DOCX
+                </button>
+            </div>
+        )}
+    </div>
+</div>
+<button onClick={handleSubmit} disabled={isSubmitting || isGenerating} className="w-full py-2 bg-primary text-white text-[10px] font-bold rounded shadow hover:bg-green-800 transition-colors flex justify-center items-center gap-1">
+    {isSubmitting ? <Fragment><Icon name="loader" className="animate-spin" size={12} /> Menyimpan...</Fragment> : <Fragment><Icon name="send" size={12} /> Kirim / Update (Sistem)</Fragment>}
+</button>
+</div>
+</main>
+</div>
+);
+};
+
+const SubMenuPage = ({ title, onBack, onOpenForm, onShowDetail, appSettings, historyData }) => {
+const [drafts, setDrafts] = useState([]);
+const [activeTab, setActiveTab] = useState('drafts');
+
+useEffect(() => {
+try {
+IDB.getDrafts().then(allDrafts => setDrafts((allDrafts || []).filter(d => d.formType === title)));
+} catch(e) {}
+}, [title]);
+
+let iconConfig = { fallback: 'briefcase', key: 'icon_karyawan' };
+if (title === 'OTS Usaha') iconConfig = { fallback: 'store', key: 'icon_usaha' };
+if (title === 'LPA') iconConfig = { fallback: 'file-spreadsheet', key: 'icon_lpa' };
+
+const safeHistory = historyData || [];
+const specificHistory = safeHistory.filter(h => h.type === title);
+const safeSettings = appSettings || {};
+
+return (
+<div className="min-h-screen bg-[#F8FAFC]">
+<div className="flex items-center px-4 py-3 bg-white/90 backdrop-blur-md sticky top-0 z-50 border-b border-gray-100 shadow-sm">
+<button onClick={onBack} className="w-8 h-8 bg-white border border-gray-200 rounded-full flex items-center justify-center text-primary shadow-sm mr-3 hover:bg-gray-50 transition-colors">
+<Icon name="arrow-left" size={16} />
+</button>
+<div className="flex flex-col">
+<span className="font-bold text-primary text-sm leading-tight">{title}</span>
+<span className="text-[9px] text-gray-500 uppercase tracking-wider">Dashboard Menu</span>
+</div>
+</div>
+
+<main className="px-4 py-4 max-w-xl mx-auto">
+<button onClick={() => onOpenForm()} className="w-full bg-primary p-3 rounded-xl shadow-md mb-5 flex items-center justify-between active:scale-[0.98] transition-transform text-left">
+<div className="flex items-center gap-3">
+<div className="w-10 h-10 rounded-lg bg-white/20 flex items-center justify-center text-white p-2">
+<CustomImage src={safeSettings[iconConfig.key]} fallbackIcon={iconConfig.fallback} size={20} className="text-white" />
+</div>
+<div className="text-white">
+<h3 className="font-bold text-sm">Input Data Baru</h3>
+<p className="text-[9px] text-white/80">Mulai form {title} baru</p>
+</div>
+</div>
+<Icon name="chevron-right" size={20} className="text-white" />
+</button>
+
+<div className="flex gap-1.5 mb-3 bg-gray-100 p-1 rounded-lg">
+<button onClick={() => setActiveTab('drafts')} className={`flex-1 py-1.5 text-[11px] font-semibold rounded-md transition-colors ${activeTab==='drafts' ? 'bg-white text-primary shadow-sm' : 'text-gray-500'}`}>Draft ({drafts.length})</button>
+<button onClick={() => setActiveTab('history')} className={`flex-1 py-1.5 text-[11px] font-semibold rounded-md transition-colors ${activeTab==='history' ? 'bg-white text-primary shadow-sm' : 'text-gray-500'}`}>Riwayat Terkirim</button>
+</div>
+
+{activeTab === 'drafts' && (
+<div className="space-y-2">
+{drafts.length === 0 ? (
+<div className="text-center py-6 text-gray-400 text-[11px]">Tidak ada draft tersimpan.</div>
+) : (
+drafts.map(d => (
+<div key={d.id} className="bg-white p-3 rounded-xl border border-gray-100 shadow-sm flex items-center justify-between hover:border-primary transition-colors cursor-pointer" onClick={() => onOpenForm(d.id, null)}>
+<div className="flex items-center gap-2.5">
+<Icon name="pen-line" size={14} className="text-orange-400" />
+<div>
+<p className="font-bold text-xs text-neutral">{d.name}</p>
+<p className="text-[8px] text-gray-400">Tersimpan: {d.date}</p>
+</div>
+</div>
+<Icon name="chevron-right" size={14} className="text-gray-300" />
+</div>
+))
+)}
+</div>
+)}
+
+{activeTab === 'history' && (
+<div className="space-y-2">
+{specificHistory.length === 0 ? (
+<div className="text-center py-6 text-gray-400 text-[11px]">Belum ada riwayat pengiriman.</div>
+) : (
+specificHistory.map((h, i) => (
+<div key={i} className="bg-white p-2 rounded-lg shadow-sm border border-gray-100 flex justify-between items-center cursor-pointer hover:border-primary transition-colors" onClick={() => onShowDetail(h)}>
+  <div className="flex items-center gap-2">
+    <div className="w-7 h-7 rounded-md bg-gray-50 flex items-center justify-center text-primary border border-gray-100">
+       <Icon name="file-text" size={12} />
+    </div>
+    <div>
+      <h4 className="font-bold text-[10px] text-neutral leading-tight truncate w-48">{h.name}</h4>
+      <p className="text-[8px] text-gray-400 mt-0.5">{h.id}</p>
+    </div>
+  </div>
+  <Icon name="chevron-right" size={12} className="text-gray-300 mr-1" />
+</div>
+))
+)}
+</div>
+)}
+</main>
+</div>
+);
+};
+
+const SettingsPage = ({ appSettings, onBack, onSave }) => {
+const [settings, setSettings] = useState(appSettings || {});
+const [isSaving, setIsSaving] = useState(false);
+
+const handleImageUpload = (key, file) => {
+if (file) compressImage(file, (base64) => setSettings(prev => ({ ...prev, [key]: base64 })));
+};
+
+const handleSave = () => {
+setIsSaving(true);
+if (typeof google !== 'undefined' && google.script) {
+google.script.run.withSuccessHandler((res) => { setIsSaving(false); alert(res.message); onSave(settings); }).saveSettings(JSON.stringify(settings));
+} else {
+setTimeout(() => { setIsSaving(false); alert("Tersimpan"); onSave(settings); }, 500);
+}
+};
+
+const SettingUploader = ({ label, settingKey, fallbackIcon }) => (
+<div className="bg-white p-3 rounded-xl shadow-sm border border-gray-100 mb-3 flex items-center justify-between">
+<div className="flex items-center gap-3">
+<div className="w-10 h-10 rounded-lg bg-gray-50 flex items-center justify-center overflow-hidden border border-gray-200">
+<CustomImage src={settings[settingKey]} fallbackIcon={fallbackIcon} size={20} className="text-primary" />
+</div>
+<div>
+<h4 className="font-bold text-[11px] text-neutral">{label}</h4>
+</div>
+</div>
+<label className="text-[9px] bg-secondary text-primary font-bold px-2 py-1.5 rounded cursor-pointer hover:bg-green-100">
+Ubah <input type="file" accept="image/*" className="hidden" onChange={e => handleImageUpload(settingKey, e.target.files[0])} />
+</label>
+</div>
+);
+
+return (
+<div className="min-h-screen bg-[#F8FAFC]">
+<div className="flex items-center px-4 py-3 bg-white/90 backdrop-blur-md sticky top-0 z-50 border-b border-gray-100 shadow-sm">
+<button onClick={onBack} className="w-8 h-8 bg-white border border-gray-200 rounded-full flex items-center justify-center text-primary shadow-sm mr-3 hover:bg-gray-50">
+<Icon name="arrow-left" size={16} />
+</button>
+<span className="font-bold text-primary text-sm">Pengaturan UI</span>
+</div>
+<main className="px-4 py-4 max-w-xl mx-auto">
+<SettingUploader label="Logo Aplikasi Utama" settingKey="logo_app" fallbackIcon="shield" />
+<SettingUploader label="Ikon Menu: OTS Karyawan" settingKey="icon_karyawan" fallbackIcon="briefcase" />
+<SettingUploader label="Ikon Menu: OTS Usaha" settingKey="icon_usaha" fallbackIcon="store" />
+<SettingUploader label="Ikon Menu: LPA" settingKey="icon_lpa" fallbackIcon="file-spreadsheet" />
+<button onClick={handleSave} disabled={isSaving} className="w-full py-2.5 bg-primary text-white text-[11px] font-bold rounded-lg mt-2 shadow flex justify-center items-center gap-1.5">
+{isSaving ? <Fragment><Icon name="loader" className="animate-spin" size={14} />Menyimpan...</Fragment> : <Fragment><Icon name="save" size={14} />Simpan Pengaturan</Fragment>}
+</button>
+</main>
+</div>
+);
+};
+
+const App = () => {
+const [route, setRoute] = useState('home');
+const [selectedMenu, setSelectedMenu] = useState(null);
+const [appSettings, setAppSettings] = useState({});
+const [historyData, setHistoryData] = useState([]);
+const [showNotif, setShowNotif] = useState(false);
+const [editDraftId, setEditDraftId] = useState(null);
+const [editHistoryId, setEditHistoryId] = useState(null);
+const [detailItem, setDetailItem] = useState(null); 
+
+const fetchData = () => {
+if(typeof google !== 'undefined' && google.script) {
+google.script.run.withSuccessHandler(data => {
+    setAppSettings(data || {});
+    
+    // --- FITUR BARU: SET DYNAMIC ICON & MANIFEST UNTUK ADD TO HOME SCREEN ---
+    if (data && data.logo_app) {
+        // 1. Update Favicon & Apple Touch Icon (Untuk iOS Safari & Browser standar)
+        let iconLink = document.querySelector("link[rel~='icon']") || document.createElement('link');
+        iconLink.rel = 'icon';
+        iconLink.href = data.logo_app;
+        document.head.appendChild(iconLink);
+
+        let appleIcon = document.querySelector("link[rel='apple-touch-icon']") || document.createElement('link');
+        appleIcon.rel = 'apple-touch-icon';
+        appleIcon.href = data.logo_app;
+        document.head.appendChild(appleIcon);
+
+        // 2. Create Dynamic Web Manifest (Untuk Android Chrome)
+        const manifest = {
+            name: "Aplikasi OTS & LPA",
+            short_name: "OTS & LPA",
+            display: "standalone",
+            theme_color: "#096A44",
+            background_color: "#F8FAFC",
+            icons: [
+                { src: data.logo_app, sizes: "192x192", type: "image/png" }, 
+                { src: data.logo_app, sizes: "512x512", type: "image/png" }
+            ]
+        };
+        const manifestBlob = new Blob([JSON.stringify(manifest)], {type: 'application/json'});
+        let manifestLink = document.querySelector("link[rel='manifest']") || document.createElement('link');
+        manifestLink.rel = 'manifest';
+        manifestLink.href = URL.createObjectURL(manifestBlob);
+        document.head.appendChild(manifestLink);
+    }
+    // -------------------------------------------------------------------------
+}).getSettings();
+google.script.run.withSuccessHandler(data => setHistoryData(data || [])).getHistory();
+} else {
+setHistoryData([
+{type: 'OTS Karyawan', id: '123-Mock', name: 'Contoh Data Mock', date: '21/10/2023'},
+]);
+}
+};
+
+useEffect(() => { fetchData(); }, []);
+
+const goHome = () => { setRoute('home'); setEditDraftId(null); setEditHistoryId(null); fetchData(); };
+const goSubMenu = (menu) => { setSelectedMenu(menu); setRoute('submenu'); };
+const goForm = (draftId = null, historyId = null) => { setEditDraftId(draftId); setEditHistoryId(historyId); setRoute('form'); };
+const goSettings = () => setRoute('settings');
+
+if (route === 'settings') return <SettingsPage appSettings={appSettings || {}} onBack={goHome} onSave={(s) => { setAppSettings(s || {}); goHome(); }} />;
+if (route === 'form') return <FormPage formType={selectedMenu} initialDraftId={editDraftId} initialHistoryId={editHistoryId} onBack={() => goSubMenu(selectedMenu)} />;
+if (route === 'submenu') return (
+    <Fragment>
+        <SubMenuPage title={selectedMenu} onBack={goHome} onOpenForm={goForm} onShowDetail={(item) => setDetailItem(item)} appSettings={appSettings || {}} historyData={historyData || []} />
+        <CustomerDetailModal item={detailItem} onClose={() => setDetailItem(null)} onEdit={(id, type) => { setDetailItem(null); setSelectedMenu(type); goForm(null, id); }} />
+    </Fragment>
+);
+
+const safeSettings = appSettings || {};
+const safeHistory = historyData || [];
+
+return (
+<div className="pb-8 min-h-screen bg-[#F8FAFC]">
+<div className="flex items-center justify-between px-4 py-3 bg-white/80 backdrop-blur-md sticky top-0 z-50 rounded-b-3xl">
+<div className="flex items-center gap-2">
+{/* PERBAIKAN: Padding diubah dari p-1.5 menjadi p-0 agar gambar memenuhi lingkaran */}
+<div className="w-8 h-8 rounded-full bg-gradient-to-br from-primary to-green-800 flex items-center justify-center font-bold shadow-sm overflow-hidden p-0 border-2 border-white">
+{/* PERBAIKAN: Jika ada logo, gunakan img raw dengan object-cover agar memenuhi lingkaran, jika tidak gunakan Icon fallback */}
+{safeSettings.logo_app ? (
+<img src={safeSettings.logo_app} className="w-full h-full object-cover" alt="Logo Aplikasi" />
+) : (
+<Icon name="shield" size={16} className="text-white" />
+)}
+</div>
+<div>
+<h1 className="font-bold text-primary leading-tight text-[11px]">Aplikasi OTS & LPA</h1>
+<p className="text-[7px] text-gray-400 font-semibold tracking-wider uppercase">Kantor Cabang Medan</p>
+</div>
+</div>
+<div className="flex gap-1.5">
+<button onClick={() => setShowNotif(!showNotif)} className="w-7 h-7 rounded-full bg-secondary flex items-center justify-center text-primary relative shadow-sm hover:bg-green-100 transition-colors">
+<span className="w-1.5 h-1.5 bg-red-500 rounded-full border border-white absolute top-1 right-1"></span>
+<Icon name="bell" size={12} />
+</button>
+<button onClick={goSettings} className="w-7 h-7 rounded-full bg-gray-100 flex items-center justify-center text-gray-600 shadow-sm hover:bg-gray-200 transition-colors">
+<Icon name="settings" size={12} />
+</button>
+</div>
+</div>
+
+{showNotif && (
+<div className="absolute top-12 right-4 w-52 bg-white shadow-xl border border-gray-100 rounded-xl p-2.5 z-50">
+<div className="flex justify-between items-center mb-2">
+<h4 className="font-bold text-[10px] text-neutral">Pemberitahuan</h4>
+<button onClick={() => setShowNotif(false)}><Icon name="x" size={12} className="text-gray-400" /></button>
+</div>
+<div className="space-y-1.5">
+<div className="flex gap-1.5 items-start bg-orange-50 p-1.5 rounded-md">
+<Icon name="alert-circle" size={10} className="text-orange-500 mt-0.5" />
+<p className="text-[8px] text-gray-700 leading-tight">Sistem Draft sudah menyimpan progres Anda meskipun sedang offline.</p>
+</div>
+{safeHistory.slice(0,2).map((h, i) => (
+<div key={i} className="flex gap-1.5 items-center bg-green-50 p-1.5 rounded-md">
+<Icon name="check-circle" size={10} className="text-primary" />
+<p className="text-[8px] text-gray-700 leading-tight">Data <b>{h.name}</b> tersinkronisasi.</p>
+</div>
+))}
+</div>
+</div>
+)}
+
+<main className="px-4 pt-4 max-w-xl mx-auto">
+<h2 className="text-[16px] font-extrabold text-neutral tracking-tight">Selamat Datang</h2>
+<p className="text-[10px] text-gray-500 mt-0.5 mb-4 font-medium">Pilih modul pelaporan di bawah ini.</p>
+
+<div className="grid gap-2.5 mb-5">
+<button onClick={() => goSubMenu('OTS Karyawan')} className="w-full flex items-center gap-2.5 p-3 bg-white rounded-xl shadow-sm border border-gray-100 text-left active:scale-95 transition-all hover:border-primary/50 group">
+<div className="w-10 h-10 rounded-lg bg-[#E0F2F1] flex items-center justify-center text-[#00695C] overflow-hidden p-2 group-hover:bg-primary group-hover:text-white transition-colors">
+<CustomImage src={safeSettings.icon_karyawan} fallbackIcon="briefcase" size={20} />
+</div>
+<div className="flex-1">
+<h3 className="font-bold text-neutral text-[12px] mb-0.5 group-hover:text-primary transition-colors">OTS Karyawan</h3>
+<p className="text-[9px] text-gray-500 leading-tight">Nasabah Pegawai Fix Income</p>
+</div>
+<Icon name="chevron-right" size={16} className="text-gray-300 group-hover:text-primary" />
+</button>
+
+<button onClick={() => goSubMenu('OTS Usaha')} className="w-full flex items-center gap-2.5 p-3 bg-white rounded-xl shadow-sm border border-gray-100 text-left active:scale-95 transition-all hover:border-primary/50 group">
+<div className="w-10 h-10 rounded-lg bg-[#E8F5E9] flex items-center justify-center text-[#2E7D32] overflow-hidden p-2 group-hover:bg-primary group-hover:text-white transition-colors">
+<CustomImage src={safeSettings.icon_usaha} fallbackIcon="store" size={20} />
+</div>
+<div className="flex-1">
+<h3 className="font-bold text-neutral text-[12px] mb-0.5 group-hover:text-primary transition-colors">OTS Usaha</h3>
+<p className="text-[9px] text-gray-500 leading-tight">Nasabah Wirausaha</p>
+</div>
+<Icon name="chevron-right" size={16} className="text-gray-300 group-hover:text-primary" />
+</button>
+
+<button onClick={() => goSubMenu('LPA')} className="w-full flex items-center gap-2.5 p-3 bg-white rounded-xl shadow-sm border border-gray-100 text-left active:scale-95 transition-all hover:border-primary/50 group">
+<div className="w-10 h-10 rounded-lg bg-[#F1F8E9] flex items-center justify-center text-[#558B2F] overflow-hidden p-2 group-hover:bg-primary group-hover:text-white transition-colors">
+<CustomImage src={safeSettings.icon_lpa} fallbackIcon="file-spreadsheet" size={20} />
+</div>
+<div className="flex-1">
+<h3 className="font-bold text-neutral text-[12px] mb-0.5 group-hover:text-primary transition-colors">LPA</h3>
+<p className="text-[9px] text-gray-500 leading-tight">Penilaian Agunan (KPR)</p>
+</div>
+<Icon name="chevron-right" size={16} className="text-gray-300 group-hover:text-primary" />
+</button>
+</div>
+
+<div className="mb-2.5 flex items-center justify-between">
+<div className="flex items-center gap-1.5">
+<Icon name="clock" size={14} className="text-primary" />
+<h3 className="font-bold text-[12px] text-neutral">Riwayat Terakhir</h3>
+</div>
+</div>
+<div className="space-y-2">
+{safeHistory.length === 0 ? (
+<div className="bg-white p-4 rounded-xl text-center text-gray-400 text-[10px] border border-gray-100 shadow-sm">Belum ada data disinkronisasi.</div>
+) : (
+safeHistory.slice(0, 5).map((h, i) => (
+<div key={i} className="bg-white p-2 rounded-lg shadow-sm border border-gray-100 flex justify-between items-center cursor-pointer hover:border-primary transition-colors" onClick={() => setDetailItem(h)}>
+  <div className="flex items-center gap-2">
+    <div className="w-7 h-7 rounded-md bg-gray-50 flex items-center justify-center text-primary border border-gray-100">
+       <Icon name="file-text" size={12} />
+    </div>
+    <div>
+      <h4 className="font-bold text-[10px] text-neutral leading-tight truncate w-48">{h.name}</h4>
+      <p className="text-[8px] text-gray-400 mt-0.5">{h.type} • {h.date}</p>
+    </div>
+  </div>
+  <Icon name="chevron-right" size={12} className="text-gray-300 mr-1" />
+</div>
+))
+)}
+</div>
+</main>
+<CustomerDetailModal item={detailItem} onClose={() => setDetailItem(null)} onEdit={(id, type) => { setDetailItem(null); setSelectedMenu(type); goForm(null, id); }} />
+</div>
+);
+};
+
+const root = ReactDOM.createRoot(document.getElementById('root'));
+root.render(<App />);
+</script>
+</body>
+</html>
